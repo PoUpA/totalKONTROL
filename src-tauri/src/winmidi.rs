@@ -18,19 +18,17 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use bindings::Windows::Devices::Midi2::Enumeration::{
-    MidiDeclaredEndpointInfo, MidiFunctionBlock, MidiFunctionBlockDirection,
-    MidiFunctionBlockRepresentsMidi10Connection,
-};
-use bindings::Windows::Devices::Midi2::Transports::Virtual::{
-    MidiVirtualDevice, MidiVirtualDeviceCreationConfig, MidiVirtualDeviceManager,
-};
-use bindings::Windows::Devices::Midi2::{
+use bindings::{
     IMidiMessageReceivedEventSource, MidiApi, MidiEndpointConnection, MidiGroup, MidiMessageProcessingPluginAddResult,
     MidiMessageReceivedEventArgs, MidiSession,
 };
-use bindings::Windows::Win32::{RO_INIT_MULTITHREADED, RoInitialize};
-use windows_core::{HSTRING, Ref};
+use bindings::{
+    MidiDeclaredEndpointInfo, MidiFunctionBlock, MidiFunctionBlockDirection,
+    MidiFunctionBlockRepresentsMidi10Connection,
+};
+use bindings::{MidiVirtualDevice, MidiVirtualDeviceCreationConfig, MidiVirtualDeviceManager};
+use bindings::{RO_INIT_MULTITHREADED, RoInitialize};
+use windows_core::{HSTRING, Interface, Ref};
 
 use crate::midi::Handler;
 
@@ -140,18 +138,18 @@ pub fn availability() -> Availability {
 
 /// Version (major, minor, build) of the virtual transport shipped in Windows.
 fn transport_version() -> Option<(u16, u16, u16)> {
-    use bindings::Windows::Win32::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VS_FIXEDFILEINFO, VerQueryValueW};
+    use bindings::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VS_FIXEDFILEINFO, VerQueryValueW};
     use windows_core::PCWSTR;
 
     let system = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
     let path = HSTRING::from(format!(r"{system}\System32\Midi2.VirtualMidiTransport.dll"));
     unsafe {
-        let size = GetFileVersionInfoSizeW(PCWSTR(path.as_ptr()), None);
+        let size = GetFileVersionInfoSizeW(PCWSTR(path.as_ptr()), std::ptr::null_mut());
         if size == 0 {
             return None;
         }
         let mut data = vec![0u8; size as usize];
-        if !GetFileVersionInfoW(PCWSTR(path.as_ptr()), None, size, data.as_mut_ptr().cast()).as_bool() {
+        if !GetFileVersionInfoW(PCWSTR(path.as_ptr()), 0, size, data.as_mut_ptr().cast()).as_bool() {
             return None;
         }
         let mut info: *mut std::ffi::c_void = std::ptr::null_mut();
@@ -193,11 +191,11 @@ fn error(what: String) -> impl Fn(windows_core::Error) -> String {
 }
 
 fn create() -> Result<VirtualDevice, String> {
-    let session = MidiSession::Create(&HSTRING::from(DEVICE_NAME)).ok_or_else(|| t!("core.winmidi.sessionFailed"))?;
+    let session = MidiSession::Create(DEVICE_NAME).ok_or_else(|| t!("core.winmidi.sessionFailed"))?;
 
     let info = MidiDeclaredEndpointInfo::new().map_err(error(t!("core.winmidi.stepDeviceDescription")))?;
-    info.SetName(&HSTRING::from(DEVICE_NAME));
-    info.SetProductInstanceId(&HSTRING::from("totalKONTROL-1"));
+    info.SetName(DEVICE_NAME);
+    info.SetProductInstanceId("totalKONTROL-1");
     info.SetSupportsMidi10Protocol(true);
     info.SetSupportsMidi20Protocol(false);
     info.SetHasStaticFunctionBlocks(true);
@@ -206,9 +204,9 @@ fn create() -> Result<VirtualDevice, String> {
     info.SetSpecificationVersionMinor(1);
 
     let config = MidiVirtualDeviceCreationConfig::CreateInstance(
-        &HSTRING::from(DEVICE_NAME),
-        &HSTRING::from(t!("core.winmidi.productDescription")),
-        &HSTRING::from("totalKONTROL"),
+        DEVICE_NAME,
+        &t!("core.winmidi.productDescription"),
+        "totalKONTROL",
         &info,
     )
     .map_err(error(t!("core.winmidi.stepDeviceConfiguration")))?;
@@ -218,7 +216,7 @@ fn create() -> Result<VirtualDevice, String> {
     let block = MidiFunctionBlock::new().map_err(error(t!("core.winmidi.stepFunctionBlock")))?;
     block.SetNumber(0);
     block.SetIsActive(true);
-    block.SetName(&HSTRING::from(DEVICE_NAME));
+    block.SetName(DEVICE_NAME);
     block.SetFirstGroup(&MidiGroup::CreateInstance(0).map_err(error(t!("core.winmidi.stepMidiGroup")))?);
     block.SetGroupCount(1);
     block.SetDirection(MidiFunctionBlockDirection::Bidirectional);
@@ -240,7 +238,11 @@ fn create() -> Result<VirtualDevice, String> {
 
     let receiver: Receiver = Arc::default();
     let incoming = receiver.clone();
+    // Since windows-bindgen 0.101 a class only exposes its default
+    // interface's methods: the event is on another one.
     connection
+        .cast::<IMidiMessageReceivedEventSource>()
+        .map_err(error(t!("core.winmidi.stepMessageSubscription")))?
         .MessageReceived(
             move |_: Ref<IMidiMessageReceivedEventSource>, args: Ref<MidiMessageReceivedEventArgs>| {
                 if let (Some(args), Some(handler)) = (args.as_ref(), incoming.lock().unwrap().as_mut())

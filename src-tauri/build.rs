@@ -84,40 +84,43 @@ mod windows_midi {
         }
     }
 
-    /// windows-bindgen (0.66 to 0.100 at least) generates broken code for
-    /// static methods marked [noexcept] in the .winmd (MidiApi::EnsureServiceAvailable, etc.): the
-    /// closure passed to the factory cache returns the raw value instead of a
-    /// Result. Wrap the value in Ok(..), and turn a failure to get the factory
-    /// (service missing) into the default value, false: release builds abort
-    /// on panic, so it must not panic.
+    /// Static methods marked [noexcept] in the .winmd
+    /// (MidiApi::EnsureServiceAvailable, MidiSession::Create...): since 0.101,
+    /// windows-bindgen generates `Self::IFooStatics(|this| { .. }).unwrap()`,
+    /// which panics when the factory cannot be had (service missing). Release
+    /// builds abort on panic, so turn that failure into the default value
+    /// (false, None...) instead.
     fn fix_noexcept_statics(code: &str) -> String {
         let mut lines: Vec<String> = code.lines().map(str::to_string).collect();
+        let mut fixed = 0;
         let mut i = 0;
         while i < lines.len() {
             let t = lines[i].trim_start();
-            if t.starts_with("Self::I") && t.ends_with("(|this| unsafe {") {
+            if t.starts_with("Self::I") && t.ends_with("(|this| {") {
                 let indent = lines[i][..lines[i].len() - t.len()].to_string();
                 let close = format!("{indent}}})");
                 let j = (i + 1..lines.len()).find(|&k| lines[k] == close).unwrap();
-                if lines[i..j]
-                    .iter()
-                    .any(|l| l.contains("debug_assert!(hresult__.0 == 0)"))
+                let unwrap = format!("{indent}.unwrap()");
+                if lines.get(j + 1) == Some(&unwrap)
+                    && lines[i..j]
+                        .iter()
+                        .any(|l| l.contains("debug_assert!(hresult__.0 == 0)"))
                 {
-                    let last = lines[j - 1].clone();
-                    let lt = last.trim_start();
-                    let lindent = &last[..last.len() - lt.len()];
-                    if lt.ends_with(';') {
-                        lines.insert(j, format!("{lindent}Ok(())"));
-                    } else {
-                        lines[j - 1] = format!("{lindent}Ok({lt})");
-                    }
-                    let j = (i + 1..lines.len()).find(|&k| lines[k] == close).unwrap();
-                    lines[j] = format!("{indent}}}).unwrap_or_default()");
-                    i = j;
+                    lines[j + 1] = format!("{indent}.unwrap_or_default()");
+                    fixed += 1;
                 }
+                i = j;
             }
             i += 1;
         }
-        lines.join("\n")
+        // A new windows-bindgen layout would silently bring the panics back.
+        assert!(
+            fixed > 0,
+            "fix_noexcept_statics : aucun appel statique [noexcept] trouvé, format de windows-bindgen changé ?"
+        );
+        lines.join(
+            "
+",
+        )
     }
 }
