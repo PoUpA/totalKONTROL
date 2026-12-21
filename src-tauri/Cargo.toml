@@ -30,7 +30,7 @@ windows-midi-services = [
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
-windows-bindgen = { version = "0.101", optional = true }
+windows-bindgen = { version = "0.103", optional = true }
 
 [dependencies]
 tauri = { version = "2", features = ["tray-icon"] }
@@ -59,4 +59,4 @@ panic = "abort"
 strip = true
 
 [dev-dependencies]
-jsonschema = "0.64.1"
+jsonschema = "0.66.1"
