@@ -2,6 +2,9 @@ name: CI
 
 on:
   push:
+    # Not on version tags: their commit was already tested on master, and
+    # release.yml builds them.
+    branches: ["**"]
   pull_request:
 
 concurrency:
