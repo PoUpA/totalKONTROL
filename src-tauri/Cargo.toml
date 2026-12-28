@@ -59,4 +59,4 @@ panic = "abort"
 strip = true
 
 [dev-dependencies]
-jsonschema = "0.66.1"
+jsonschema = "0.67.0"
