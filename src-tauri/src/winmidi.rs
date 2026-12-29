@@ -113,15 +113,33 @@ pub fn needs_windows_update() -> String {
     t!("core.winmidi.needsWindowsUpdate")
 }
 
-/// Last virtual transport version with bug microsoft/MIDI#1047.
-const LAST_BUGGY_TRANSPORT: (u16, u16, u16) = (1, 0, 15);
+/// File version: major, minor, build, revision.
+type Version = (u16, u16, u16, u16);
+
+/// First virtual transport version that cannot have bug microsoft/MIDI#1047.
+const FIXED_TRANSPORT: Version = (1, 0, 16, 0);
+/// First known MIDI service version with the fix (10.0.26100.10068), without
+/// the "10.0": Windows reports 6.2 instead for its own files to a program
+/// whose manifest does not declare Windows 10. The late November 2026
+/// Windows update changed the transport but left its version at 1.0.15, so
+/// only the version of the service, updated along with it, tells them apart.
+const FIXED_SERVICE: (u16, u16) = (26100, 10068);
+
+/// Whether creating a device a second time would freeze the MIDI service.
+/// Windows turns the fix on gradually (until mid-January 2027): a PC that has
+/// the fixed files may still have the bug for a while.
+fn has_creation_bug(transport: Version, service: Option<Version>) -> bool {
+    transport < FIXED_TRANSPORT && service.is_none_or(|(_, _, build, revision)| (build, revision) < FIXED_SERVICE)
+}
 
 pub fn availability() -> Availability {
     static AVAILABILITY: OnceLock<Availability> = OnceLock::new();
     *AVAILABILITY.get_or_init(|| {
         match transport_version() {
             None => return Availability::Unavailable,
-            Some(version) if version <= LAST_BUGGY_TRANSPORT => return Availability::NeedsWindowsUpdate,
+            Some(transport) if has_creation_bug(transport, service_version()) => {
+                return Availability::NeedsWindowsUpdate;
+            }
             Some(_) => {}
         }
         // Both are false when the service cannot be reached (see build.rs).
@@ -136,13 +154,23 @@ pub fn availability() -> Availability {
     })
 }
 
-/// Version (major, minor, build) of the virtual transport shipped in Windows.
-fn transport_version() -> Option<(u16, u16, u16)> {
+/// Version of the virtual transport shipped in Windows.
+fn transport_version() -> Option<Version> {
+    system_file_version("Midi2.VirtualMidiTransport.dll")
+}
+
+/// Version of the MIDI service shipped in Windows.
+fn service_version() -> Option<Version> {
+    system_file_version("midisrv.exe")
+}
+
+/// Version of a file in System32.
+fn system_file_version(file: &str) -> Option<Version> {
     use bindings::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VS_FIXEDFILEINFO, VerQueryValueW};
     use windows_core::PCWSTR;
 
     let system = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-    let path = HSTRING::from(format!(r"{system}\System32\Midi2.VirtualMidiTransport.dll"));
+    let path = HSTRING::from(format!(r"{system}\System32\{file}"));
     unsafe {
         let size = GetFileVersionInfoSizeW(PCWSTR(path.as_ptr()), std::ptr::null_mut());
         if size == 0 {
@@ -164,6 +192,7 @@ fn transport_version() -> Option<(u16, u16, u16)> {
             (info.dwFileVersionMS >> 16) as u16,
             info.dwFileVersionMS as u16,
             (info.dwFileVersionLS >> 16) as u16,
+            info.dwFileVersionLS as u16,
         ))
     }
 }
@@ -317,15 +346,31 @@ mod tests {
     use super::*;
 
     /// Diagnostic tool: `cargo test --features windows-midi-services print_transport -- --ignored --nocapture`.
-    /// Reads a file version only: it does not touch the MIDI service.
+    /// Reads file versions only: it does not touch the MIDI service.
     #[test]
     #[ignore]
     fn print_transport() {
-        let version = transport_version();
+        let (transport, service) = (transport_version(), service_version());
         println!(
-            "transport: {version:?}, buggy: {}",
-            version.is_some_and(|v| v <= LAST_BUGGY_TRANSPORT)
+            "transport: {transport:?}, service: {service:?}, buggy: {}",
+            transport.is_some_and(|version| has_creation_bug(version, service))
         );
+    }
+
+    #[test]
+    fn detects_the_creation_bug() {
+        let buggy_transport = (1, 0, 15, 0);
+        assert!(has_creation_bug(buggy_transport, Some((10, 0, 26100, 8875))));
+        assert!(has_creation_bug(buggy_transport, Some((10, 0, 26100, 9974))));
+        assert!(has_creation_bug(buggy_transport, None));
+        // Same transport version, but from the late November 2026 update.
+        assert!(!has_creation_bug(buggy_transport, Some((10, 0, 26100, 10068))));
+        assert!(!has_creation_bug(buggy_transport, Some((10, 0, 26100, 10248))));
+        // Windows version seen by a program without a Windows 10 manifest.
+        assert!(!has_creation_bug(buggy_transport, Some((6, 2, 26100, 10068))));
+        assert!(has_creation_bug(buggy_transport, Some((6, 2, 26100, 9974))));
+        // A newer transport is enough.
+        assert!(!has_creation_bug((1, 0, 16, 0), None));
     }
 
     #[test]

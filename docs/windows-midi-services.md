@@ -23,7 +23,8 @@ In practice the first launch of the app after the service starts works, but the 
 
 How the app copes:
 
-- it reads the version of `Midi2.VirtualMidiTransport.dll` in `System32`. Up to 1.0.15 (the buggy version), it does not offer the virtual port and explains why; it offers it again once Windows ships a newer transport;
+- it reads the versions of `Midi2.VirtualMidiTransport.dll` and `midisrv.exe` in `System32`. With a transport up to 1.0.15 and a service older than 10.0.26100.10068, it does not offer the virtual port and explains why. The service version is needed because the November 2026 update changed the transport without changing its version, still 1.0.15. Checked on December 29, 2026 on a PC with service 10.0.26100.10068: three launches in a row each created the device;
+- the version does not tell whether Windows has turned the fix on yet. Until the rollout ends, a PC with the fixed files may still have the bug and freeze: see the last point below;
 - with a fixed transport, it creates the device once, on first use, and never closes it: the device goes away with the process;
 - device creation, port listing and connection all have a timeout. When the MIDI service hangs, the app says so instead of freezing or showing empty lists;
 - to unblock the service, close the app, the DAW and any MIDI app, then run [scripts/restart-midisrv.ps1](../scripts/restart-midisrv.ps1) in an administrator PowerShell. It kills `midisrv.exe` and starts the service again.
