@@ -32,6 +32,8 @@ type Selection = {
   nativeMode: boolean;
   daw: string;
   feedback: string;
+  /** Whether a DAW port was preselected: "none" was then a choice. */
+  dawOffered?: boolean;
   profile: string;
   osc?: OscSettings;
   autoConnect?: boolean;
@@ -87,8 +89,22 @@ function pickPadPort(ports: MidiPort[], remembered: string | undefined, preferen
   return (pads.find((p) => !DIN_JACK.test(p.name)) ?? pads[0] ?? ports[0])?.name ?? "";
 }
 
+/**
+ * The remembered DAW ports, without a "none" saved only because there was
+ * nothing to offer: on a Windows that could not create the virtual port yet,
+ * without loopMIDI. Settings saved before `dawOffered` existed count as such
+ * on Windows; elsewhere the virtual port has always been offered.
+ */
+export function rememberedDawPorts(
+  remembered: Partial<Pick<Selection, "daw" | "feedback" | "dawOffered">>,
+  onWindows: boolean,
+): { daw?: string; feedback?: string } {
+  const { daw, feedback, dawOffered = !onWindows } = remembered;
+  return daw === "" && feedback === "" && !dawOffered ? {} : { daw, feedback };
+}
+
 /** Select value for a DAW port: "", "virtual" or "port:<name>". */
-function pickDawPort(
+export function pickDawPort(
   ports: MidiPort[],
   remembered: string | undefined,
   preferences: RegExp[],
@@ -194,8 +210,9 @@ function ConnectionPanelView({
     const remembered = loadSelection();
     setInput(pickPadPort(ports.inputs, remembered.input, INPUT_PREFERENCES));
     setOutput(pickPadPort(ports.outputs, remembered.output, OUTPUT_PREFERENCES));
-    setDaw(pickDawPort(ports.outputs, remembered.daw, DAW_PREFERENCES, ports.virtualSupported));
-    setFeedback(pickDawPort(ports.inputs, remembered.feedback, FEEDBACK_PREFERENCES, ports.virtualSupported));
+    const { daw, feedback } = rememberedDawPorts(remembered, navigator.userAgent.includes("Windows"));
+    setDaw(pickDawPort(ports.outputs, daw, DAW_PREFERENCES, ports.virtualSupported));
+    setFeedback(pickDawPort(ports.inputs, feedback, FEEDBACK_PREFERENCES, ports.virtualSupported));
     if (remembered.nativeMode !== undefined) setNativeMode(remembered.nativeMode);
   }, [ports]);
 
@@ -225,7 +242,8 @@ function ConnectionPanelView({
   const virtualSupported = ports?.virtualSupported ?? false;
 
   const connect = () => {
-    saveSelection({ input, output, nativeMode, daw, feedback, profile, osc, autoConnect });
+    const dawOffered = pickDawPort(ports?.outputs ?? [], undefined, DAW_PREFERENCES, virtualSupported) !== "";
+    saveSelection({ input, output, nativeMode, daw, feedback, dawOffered, profile, osc, autoConnect });
     onConnect(
       {
         input,
